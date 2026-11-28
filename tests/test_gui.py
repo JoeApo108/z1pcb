@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QAbstractSlider, QApplication, QFileDialog, QMessa
 
 from z1pcb import gui, theme
 
-FILES = [str(p) for p in DATA.iterdir() if p.suffix != '.nc']
+FILES = [str(p) for p in DATA.iterdir() if p.suffix != '.nc' and 'clear' not in p.name]  # quick job: no band
 
 
 @pytest.fixture(scope='session')
@@ -56,6 +56,43 @@ def test_board_shows_before_computing(win):
     assert 'Doska 140,0 × 40,9 mm' in win.banner.text()
     assert (win.fields['stock_w'].value(), win.fields['stock_h'].value()) == (142.0, 43.0)  # follows the board
     assert not win.fields['stock_w'].isEnabled()
+
+
+def test_clear_layer_is_found_and_needs_the_flat_cutter(win):
+    assert 'žiadna' in win.file_lbl['clear'].text()
+    win.apply_detect(FILES + [str(DATA / 'ir_lista_cnc-clear.gbr')])
+    assert win.file_lbl['clear'].text() == 'ir_lista_cnc-clear.gbr' and win.design.zone is not None
+    assert (win.fields['stock_w'].value(), win.fields['stock_h'].value()) == (144.0, 45.0)  # T4 2 mm reaches out
+
+
+def test_picking_mains_copper_makes_a_band(app, win):
+    win.pick_btn.setChecked(True)
+    win.view.picked.emit(66.40, -33.60)  # a MAINS island (design mm)
+    assert win.band_lbl.text() == 'vybrané: 1' and win.band() == (((66.4, -33.6),), 7.0)
+    assert (win.fields['stock_w'].value(), win.fields['stock_h'].value()) == (144.0, 45.0)  # T4 now needed
+    win.view.picked.emit(0.0, 0.0)  # off the copper: nothing changes
+    assert len(win.band_points) == 1
+    r = computed(app, win)
+    assert [t for _, t in r.prog.events] == [4, 2, 3] and r.res['zone_uncut_mm2'] < 0.05
+    win.view.picked.emit(66.0, -33.0)  # the same island again: it leaves the band
+    assert win.band() is None and win.result is None
+    win.pick_btn.setChecked(False)
+
+
+def test_band_is_picked_by_a_real_click_and_reopens(app, win):
+    win.pick_btn.setChecked(True)
+    QTest.mouseClick(win.view.viewport(), Qt.LeftButton, pos=win.view.mapFromScene(QPointF(66.40, -33.60)))
+    assert win.band_points and win.band_lbl.text() == 'vybrané: 1'
+    win.view.picked.emit(41.41, -32.88)
+    again = gui.Main()  # same settings file: the same board opens with its band
+    again.apply_detect(FILES)
+    assert len(again.band_points) == 2 and again.band_lbl.text() == 'vybrané: 2'
+    again.set_band([])
+    third = gui.Main()  # a cancelled band neither comes back nor breaks opening the board
+    third.apply_detect(FILES)
+    assert third.design and third.band_points == [] and third.band_lbl.text() == 'žiadne'
+    for w in (again, third):
+        w.close()
 
 
 @pytest.mark.parametrize('field, value', [('depth', 0.09), ('stock_auto', False), ('t_vtip', 0.3), ('feed_vbit', 400)])

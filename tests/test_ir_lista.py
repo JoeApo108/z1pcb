@@ -4,6 +4,7 @@ import pytest
 from conftest import DATA
 
 from z1pcb import cam, gerberio, job
+from z1pcb.errors import UserError
 
 
 def state(r, label):
@@ -33,6 +34,54 @@ def test_isolation_only_removes_thin_strips(ir):
     assert r.prog.used_tools() == [2, 3] and r.report['links'] == 0  # no cuts across free copper in this mode
     assert r.res['thin_strips_mm2'] < 0.5 and r.res['shorts'] == []
     assert r.res['noncopper_uncut_mm2'] > 1000  # free copper stays
+
+
+def test_isolation_only_clears_the_clear_layer(ir):
+    """KiCad 'clear' layer (MAINS-SELV band): bare even when the rest of the free copper stays."""
+    zone = DATA / 'ir_lista_cnc-clear.gbr'
+    irz = gerberio.load_design(ir.files['copper'][0], ir.files['outline'][0], ir.files['drills'], clear=zone)
+    prm = cam.Params(full_clear=False)
+    r = job.make(irz, cam.default_tools(), prm, job.fit_stock(irz.board, cam.default_tools(), prm, True))
+    assert r.ok, r.rows
+    assert [t for _, t in r.prog.events] == [4, 2, 3] and r.report['links'] == 0
+    assert r.res['zone_uncut_mm2'] < 0.05 and state(r, 'Meď v ploche bez medi') == 'ok'
+    assert r.res['thin_strips_mm2'] < 0.5 and r.res['shorts'] == []
+    assert 500 < r.res['noncopper_uncut_mm2'] < 1000  # free copper outside the band stays
+    plain = job.make(ir, cam.default_tools(), prm, (160, 60))
+    assert plain.prog.used_tools() == [2, 3] and plain.res['noncopper_uncut_mm2'] > 1000
+    full = job.make(irz, cam.default_tools(), cam.Params(), (160, 60))  # full clearing ignores the layer
+    assert 'zone_uncut_mm2' not in full.res
+
+
+MAINS = ((107.76, -37.71), (66.40, -33.60), (95.64, -37.71), (85.48, -37.71), (75.32, -37.71), (41.41, -32.88))
+
+
+def test_band_around_picked_mains_copper_equals_the_kicad_layer(ir):
+    """Clicking the six MAINS islands gives the band make_pcb_cnc.py draws as the 'clear' layer (7 mm, 0.25 mm)."""
+    band = cam.band_zone(ir.copper, ir.board, MAINS, 7.0)
+    layer = gerberio.load_copper(DATA / 'ir_lista_cnc-clear.gbr')
+    assert abs(band.area - layer.area) < 1.0 and band.symmetric_difference(layer).area < 1.0
+    assert cam.band_zone(ir.copper, ir.board, [(0.0, 0.0)], 7.0) is None  # a point off the copper picks nothing
+
+
+def test_isolation_only_with_a_band(ir):
+    prm = cam.Params(full_clear=False)
+    r = job.make(ir, cam.default_tools(), prm, (160, 60), band=(MAINS, 7.0))
+    assert r.ok, r.rows
+    assert [t for _, t in r.prog.events] == [4, 2, 3] and r.res['zone_uncut_mm2'] < 0.05
+    assert r.text.count(';Z1PCB|BAND|width=7|') == 6
+    full = job.make(ir, cam.default_tools(), cam.Params(), (160, 60), band=(MAINS, 7.0))
+    assert ';Z1PCB|BAND' not in full.text  # full clearing takes all free copper: the band changes nothing
+
+
+def test_band_point_off_the_copper_is_an_error(ir):
+    with pytest.raises(UserError, match='neleží na medi'):
+        job.make(ir, cam.default_tools(), cam.Params(full_clear=False), (160, 60), band=(MAINS + ((0.0, 0.0),), 7.0))
+
+
+def test_clear_layer_of_the_other_side_is_refused(ir):
+    with pytest.raises(UserError, match='prekrýva spoje'):
+        gerberio.load_design(ir.files['copper'][0], ir.files['outline'][0], [], clear=ir.files['copper'][0])
 
 
 def test_top_side_and_corner_placement(ir):

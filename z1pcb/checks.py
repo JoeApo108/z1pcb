@@ -26,6 +26,7 @@ class Expect:
     copper_thickness: float = 0.035  # copper foil: a cut counts as through it 0.01 mm below
     copper_depth: float = None  # own files: the depth asked for, checked against the foil
     mask: bool = False  # solder mask job: the pads must be scraped free, nothing else
+    zone: bool = False  # isolation only, but the design's copper-free area must be bare
 
 
 def cuts(prog):
@@ -80,7 +81,7 @@ def register(plunges, holes, thickness):
     return {'mx': mx, 'tx': tx, 'ty': ty, 'residual': residual}
 
 
-def check(prog, copper, board, holes, thickness=1.6, expect=None, want_geom=False, mask=None):
+def check(prog, copper, board, holes, thickness=1.6, expect=None, want_geom=False, mask=None, zone=None):
     expect = expect or Expect()
     missing = prog.undefined_tools()
     if missing:
@@ -130,6 +131,9 @@ def check(prog, copper, board, holes, thickness=1.6, expect=None, want_geom=Fals
     res['copper_edge_widening_max_mm'] = round(max((copper.distance(q) for q in edge), default=0.0), 3)
     thin = Polygon() if expect.full_clear else strips(uncut)  # free-standing copper too narrow to hold
     res['thin_strips_mm2'] = round(thin.area, 3)
+    zone_left = Polygon() if zone is None else zone.intersection(uncut)
+    if zone is not None:
+        res['zone_uncut_mm2'] = round(zone_left.area, 3)
     # shorts: leftover copper pieces touching 2+ separate copper islands
     islands = as_polys(copper)
     tree = STRtree(islands) if islands else None
@@ -172,7 +176,7 @@ def check(prog, copper, board, holes, thickness=1.6, expect=None, want_geom=Fals
     if not want_geom:
         return res
     paths = [(tool, [to_g(p) for p in pts], zz) for tool, zz, pts in polylines]
-    geom = {'copper_hit': hit, 'uncut': uncut, 'thin': thin, 'shorts': short_geoms, 'paths': paths}
+    geom = {'copper_hit': hit, 'uncut': uncut, 'thin': thin, 'shorts': short_geoms, 'paths': paths, 'zone': zone_left}
     geom.update(mask_left=bare, mask_extra=extra)
     return res, geom
 
@@ -196,6 +200,9 @@ def verdict(res, expect=None):
     else:
         v = res['thin_strips_mm2']
         rows.append(('Pásiky medi užšie než %s mm' % num(MIN_STRIP, 2), num(v, 2) + ' mm²', state(v < 0.5)))
+        if expect.zone and 'zone_uncut_mm2' in res:
+            v = res['zone_uncut_mm2']
+            rows.append(('Meď v ploche bez medi (clear)', num(v, 3) + ' mm²', state(v < 0.5)))
         rows.append(('Ponechaná voľná meď (len izolácia)', num(res['noncopper_uncut_mm2'], 0) + ' mm²', 'info'))
     done = res['holes_total'] - res['holes_under_99pct']
     rows.append(('Otvory prerezané', '%d / %d' % (done, res['holes_total']), state(res['holes_under_99pct'] == 0)))

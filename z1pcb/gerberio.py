@@ -210,6 +210,7 @@ class Design:
     files: dict  # role -> list of paths
     hashes: dict  # role -> sha256 over the role's files
     mask: object = None  # solder mask openings of the milled side (a mask Gerber is drawn as its openings)
+    zone: object = None  # area stripped of copper even when only isolating (e.g. the mains clearance band)
 
 
 def file_hash(paths):
@@ -235,8 +236,9 @@ def validate(copper, board, holes):
         )
 
 
-def load_design(copper, outline, drills=(), mask=None):
-    """Load and cross-check one board side. `drills` may be empty (board without holes), `mask` is optional."""
+def load_design(copper, outline, drills=(), mask=None, clear=None):
+    """Load and cross-check one board side. `drills` may be empty (board without holes), `mask` and `clear`
+    (a Gerber of the area to strip of copper, e.g. KiCad's 'clear' layer of a mains board) are optional."""
     if not copper or not outline:
         raise UserError('Chýba súbor medi alebo obrysu.')
     drills = [d for d in drills if d]
@@ -249,8 +251,18 @@ def load_design(copper, outline, drills=(), mask=None):
             raise UserError('Súbor masky %s neobsahuje žiadne otvory.' % Path(mask).name)
         if openings.difference(bd.buffer(1.0)).area > 0.05 * openings.area:
             raise UserError('Otvory masky ležia mimo obrysu dosky: maska nepatrí k tejto doske alebo strane.')
+    zone = None
+    if clear:
+        zone = load_copper(clear)
+        if zone.is_empty:
+            raise UserError('Súbor %s neobsahuje žiadnu plochu bez medi.' % Path(clear).name)
+        if zone.difference(bd.buffer(1.0)).area > 0.05 * zone.area:
+            raise UserError('Plocha bez medi leží mimo obrysu dosky: súbor nepatrí k tejto doske.')
+        if zone.intersection(cu).area > 0.05 * zone.area:
+            raise UserError('Plocha bez medi prekrýva spoje: súbor nepatrí k tejto strane dosky.')
     files = {'copper': [copper], 'outline': [outline], 'drills': drills, 'mask': [mask] if mask else []}
-    return Design(cu, bd, hl, files, {k: file_hash(v) for k, v in files.items() if v}, openings)
+    files['clear'] = [clear] if clear else []
+    return Design(cu, bd, hl, files, {k: file_hash(v) for k, v in files.items() if v}, openings, zone)
 
 
 def detect_layers(paths):
@@ -262,6 +274,7 @@ def detect_layers(paths):
         'mask_bottom': None,
         'outline': None,
         'drills': [],
+        'clear': None,  # area to strip of copper: named '...clear...' (KiCad user layer, X2 only says Other,User)
     }
     for p in sorted(map(Path, paths)):
         if not p.is_file():
@@ -281,6 +294,9 @@ def detect_layers(paths):
             continue
         if ff.startswith('profile') or re.search(r'edge[._]?cuts|\.gm1$|\.gko$|\.gml$|outline', low):
             found['outline'] = found['outline'] or str(p)
+            continue
+        if re.search(r'(^|[-_.])clear([-_.]|$)', p.stem.lower()):
+            found['clear'] = found['clear'] or str(p)
             continue
         mask_side = None
         if ff.startswith('soldermask'):

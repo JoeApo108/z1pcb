@@ -9,6 +9,7 @@ CANVAS = '#15171b'
 
 class View(QGraphicsView):
     cursor_mm = Signal(float, float)
+    picked = Signal(float, float)  # a click in pick mode, in mm
 
     def __init__(self):
         super().__init__()
@@ -22,6 +23,19 @@ class View(QGraphicsView):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # panning is by dragging
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.scale(1, -1)  # Gerber Y up
+        self.pick_mode = False
+
+    def set_pick_mode(self, on):
+        """Clicks pick things on the board instead of dragging the view."""
+        self.pick_mode = on
+        self.setDragMode(QGraphicsView.NoDrag if on else QGraphicsView.ScrollHandDrag)
+        self.viewport().setCursor(Qt.CrossCursor if on else Qt.OpenHandCursor)
+
+    def mouseReleaseEvent(self, e):
+        super().mouseReleaseEvent(e)
+        if self.pick_mode and e.button() == Qt.LeftButton:
+            p = self.mapToScene(e.position().toPoint())
+            self.picked.emit(p.x(), p.y())
 
     def wheelEvent(self, e):
         f = 1.2 if e.angleDelta().y() > 0 else 1 / 1.2

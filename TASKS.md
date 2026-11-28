@@ -129,3 +129,14 @@ Stav: 60 testov na Macu aj na Windows 11 (VM), build 0.3.0 z wheelov zamknutých
 - [x] Build presunutý na GitHub Actions (windows-2025, Python 3.13.17, Inno Setup 6.7.1): 91 testov, inštalácia, samotest, HTTPS; 0.3.4 z Actions podpísaná a overená (nezverejnená, zverejnená ostáva zostava z VM)
 - [x] VM 7112 zmazaná v Proxmoxe aj s diskami (2026-11-14)
 - [x] Zmazané pozostatky VM: `private/vm.env`, `private/vmexec.py`, `private/INFRA.md`, csec `z1pcb-win11-z1dev`, 192.168.3.128 v `~/.ssh/known_hosts`
+
+## Plocha bez medi („clear“) — 2026-11-28
+- [x] Vstup „Bez medi“: Gerber s `clear` v názve (KiCad User vrstva, X2 len `Other,User`), kontrola že leží v doske a neprekrýva meď (`gerberio.load_design(clear=)`, `detect_layers`)
+- [x] Izolácia bez čistenia + plocha bez medi: T4 vyčistí plochu (rozšírenú o 0,3 mm k drážke), rytec dočistí zvyšky, potom odstránenie úzkych pásikov; T4 bez prejazdov v reze (`cam.generate(zone=)`, `cam.rest_passes`)
+- [x] Kontrola „Meď v ploche bez medi (clear)“ < 0,5 mm², aj pri kontrole cudzieho G-kódu; červené v náhľade
+- [x] Okno (riadok „Bez medi“, polotovar s dosahom T4, postup na stroji), CLI `--clear`, README
+- [x] Overené: plné čistenie, len izolácia a maska bez plochy bez medi bajtovo zhodné s 0.3.4; IR doska: 34:02, meď v páse 0,001 mm², skraty 0, pásiky 0; testy 94/94, ruff
+- [x] Pás bez medi bez špeciálnej vrstvy: v náhľade sa klikom vyberú spoje 230 V, šírka pásu (predvolene 7 mm), 0,25 mm od ostatnej medi (`cam.band_zone`, `job.zone_geom`); výber sa pamätá podľa súboru medi; v hlavičke G-kódu `;Z1PCB|BAND`; CLI `--band X,Y …`, `--band-width`
+- [x] Overené: 6 spojov MAINS IR dosky dá rovnaký pás ako vrstva clear z KiCadu (922,4 / 922,5 mm², rozdiel 0,34 mm²); G-kód bez pásu bajtovo zhodný s 0.3.4; testy 97/97, ruff
+- [ ] Vydanie 0.3.5 (čaká na súhlas; podpis Touch ID)
+- [ ] Kontrola cudzieho G-kódu nevie, že otvory menšie než fréza sú zámerne väčšie: hlási „Prerezanie mimo otvorov“ (napr. 62× 0,8 → 1,0 = 9,2 mm²)

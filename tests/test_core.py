@@ -62,6 +62,7 @@ def test_detect_layers(tmp_path):
     d = gerberio.detect_layers(tmp_path.iterdir())
     assert d['copper_bottom'].endswith('B_Cu.gbl') and d['copper_top'] is None
     assert d['outline'].endswith('Edge_Cuts.gm1') and [p[-4:] for p in d['drills']] == ['.drl']
+    assert d['clear'].endswith('-clear.gbr')
 
 
 # ---------- generated jobs

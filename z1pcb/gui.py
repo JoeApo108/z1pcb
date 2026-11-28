@@ -4,6 +4,7 @@ import logging
 import math
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -52,7 +53,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from shapely import unary_union
+from shapely import Point, unary_union
 
 from . import __version__ as VERSION
 from . import applog, cam, gcode, gerberio, job, makera_lib, updates
@@ -225,7 +226,9 @@ class Main(QMainWindow):
         self.store = make_store()
         self.design = None  # loaded files (gerberio.Design)
         self.result = None  # job.Result that matches the design and the settings on screen
-        self.paths_ = {'copper': '', 'outline': '', 'drills': [], 'mask': ''}
+        self.paths_ = {'copper': '', 'outline': '', 'drills': [], 'mask': '', 'clear': ''}
+        self.band_points = []  # design mm on the copper islands (mains nets) the copper-free band goes around
+        self.band_cache = None
         self.detected = None
         self.epoch = 0  # grows with every change of files or settings; a result is valid for one epoch
         self.job = None  # running compute / check job
@@ -279,9 +282,21 @@ class Main(QMainWindow):
         open_btn.clicked.connect(self.pick_files)
         g.addWidget(open_btn, 0, 0, 1, 3)
         self.file_lbl = {}
-        files = (('copper', 'Meď'), ('outline', 'Obrys'), ('drills', 'Vŕtanie'), ('mask', 'Maska'))
+        files = (
+            ('copper', 'Meď'),
+            ('outline', 'Obrys'),
+            ('drills', 'Vŕtanie'),
+            ('mask', 'Maska'),
+            ('clear', 'Bez medi'),
+        )
         for r, (key, label) in enumerate(files, 1):
-            g.addWidget(QLabel(label), r, 0)
+            name = QLabel(label)
+            if key == 'clear':
+                name.setToolTip(
+                    'Plocha, z ktorej sa meď odstráni aj pri izolácii bez čistenia, napr. vrstva „clear“ '
+                    's pásom okolo sieťového napätia. Rozpozná sa podľa „clear“ v názve súboru.'
+                )
+            g.addWidget(name, r, 0)
             v = QLabel('—')
             v.setObjectName('FileMissing')
             v.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -292,7 +307,7 @@ class Main(QMainWindow):
             b.setText('Zmeniť')
             b.clicked.connect(lambda _=False, k=key: self.pick_file(k))
             g.addWidget(b, r, 2)
-        g.addWidget(QLabel('Strana'), 5, 0)
+        g.addWidget(QLabel('Strana'), len(files) + 1, 0)
         seg = QHBoxLayout()
         seg.setSpacing(0)
         self.side_grp = QButtonGroup(self)
@@ -307,7 +322,7 @@ class Main(QMainWindow):
         self.side_grp.button(0).setChecked(True)
         self.side_grp.idToggled.connect(self.side_changed)
         seg.addStretch(1)
-        g.addLayout(seg, 5, 1, 1, 2)
+        g.addLayout(seg, len(files) + 1, 1, 1, 2)
         g.setColumnStretch(1, 1)
         sv.addWidget(box)
         sv.addWidget(
@@ -411,16 +426,41 @@ class Main(QMainWindow):
         g.addWidget(full, 4, 0, 1, 2)
         text = (
             'Nutné pri doskách so sieťovým napätím: ostrovčeky medi medzi spojmi skracujú izolačnú vzdialenosť. '
-            'Vypnuté: izolačná drážka okolo spojov a odstránenie úzkych pásikov medi, bez plochej frézy.'
+            'Vypnuté: izolačná drážka okolo spojov a odstránenie úzkych pásikov medi. Ak je načítaný súbor '
+            '„Bez medi“, plochá fréza odstráni meď aj v ňom (napr. pás medzi 230 V a nízkym napätím).'
         )
         g.addWidget(hint(text), 5, 0, 1, 2)
+        self.pick_btn = QToolButton()
+        self.pick_btn.setText('Vybrať spoje 230 V')
+        self.pick_btn.setToolTip('Zapne výber: klik na spoj v náhľade ho pridá, ďalší klik ho odoberie.')
+        self.pick_btn.setCheckable(True)
+        self.pick_btn.toggled.connect(lambda on: self.view.set_pick_mode(on))
+        g.addWidget(self.pick_btn, 6, 0)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.band_lbl = QLabel('žiadne')
+        self.band_lbl.setObjectName('Hint')
+        drop = QToolButton()
+        drop.setText('Zrušiť')
+        drop.clicked.connect(lambda: self.set_band([]))
+        row.addWidget(self.band_lbl)
+        row.addWidget(drop)
+        g.addLayout(row, 6, 1, Qt.AlignRight)
+        g.addWidget(QLabel('Pás bez medi okolo nich'), 7, 0)
+        g.addWidget(self.add_field('band_width', spin(7.0, 1.0, 20.0, 1, ' mm', 0.5)), 7, 1, Qt.AlignRight)
+        text = (
+            'Pri izolácii bez čistenia sa okolo vybraných spojov odstráni meď do tejto vzdialenosti, okrem ostatných '
+            'spojov a 0,25 mm okolo nich, aby ostrovčeky medi neskracovali izolačnú vzdialenosť. Na spoj klikni '
+            'v náhľade, ďalší klik ho odoberie.'
+        )
+        g.addWidget(hint(text), 8, 0, 1, 2)
         self.add_field('with_mask', QCheckBox('S nepájivou maskou (2 programy)')).setEnabled(False)
-        g.addWidget(self.fields['with_mask'], 6, 0, 1, 2)
+        g.addWidget(self.fields['with_mask'], 9, 0, 1, 2)
         text = (
             '1. program frézuje meď. Potom na dosku nanesieš UV masku, 2. program odkryje plôšky a až potom '
             'vŕta a reže obrys. Potrebuje súbor masky (napr. B.Mask) a nástroj na masku (T5).'
         )
-        g.addWidget(hint(text), 7, 0, 1, 2)
+        g.addWidget(hint(text), 10, 0, 1, 2)
         sv.addWidget(box)
 
         self.adv_btn = QToolButton()
@@ -492,6 +532,7 @@ class Main(QMainWindow):
     def build_preview(self):
         self.view = View()
         self.view.cursor_mm.connect(lambda x, y: self.coord.setText('návrh X %s   Y %s mm' % (num(x, 2), num(y, 2))))
+        self.view.picked.connect(self.pick_island)
         head = QWidget()
         head.setObjectName('PreviewHead')
         bar = FlowLayout(head)  # wraps to a second row instead of pushing buttons out of a narrow window
@@ -716,12 +757,53 @@ class Main(QMainWindow):
             self.fields[key].setEnabled(not auto)
         if auto and self.design:
             tools, prm, _, _ = self.settings()
-            size = job.fit_stock(self.design.board, tools, prm)
+            size = job.fit_stock(self.design.board, tools, prm, job.zone_on(self.design, prm, self.band()))
             for key, v in zip(('stock_w', 'stock_h'), size):
                 w = self.fields[key]
                 w.blockSignals(True)
                 w.setValue(min(v, w.maximum()))
                 w.blockSignals(False)
+
+    def band(self):
+        """(points, width) of the copper-free band around the picked copper islands, or None."""
+        return (tuple(self.band_points), field_value(self.fields['band_width'])) if self.band_points else None
+
+    def pick_island(self, x, y):
+        """A click in pick mode: the copper island under it joins the band, or leaves it when it was in."""
+        if not self.design:
+            return
+        island = next((q for q in as_polys(self.design.copper) if q.intersects(Point(x, y))), None)
+        if island is None:
+            self.stage.setText('Tu nie je meď: klikni priamo na spoj.')
+            return
+        kept = [p for p in self.band_points if not island.intersects(Point(p))]
+        self.set_band(kept if len(kept) < len(self.band_points) else kept + [(round(x, 3), round(y, 3))])
+
+    def set_band(self, points):
+        self.band_points = list(points)
+        if self.design:  # remembered per copper layer: the same board opens with its band
+            key = 'band/' + self.design.hashes['copper']
+            if points:
+                self.store.setValue(key, ['%.3f,%.3f' % p for p in points])
+            else:
+                self.store.remove(key)
+        self.show_band_count()
+        self.sync_stock_fields()
+        self.invalidate('Pás bez medi sa zmenil – vypočítaj znova.')
+
+    def band_geoms(self):
+        """(band area, picked copper) for the preview, kept until the points, width or design change."""
+        key = (id(self.design), tuple(self.band_points), field_value(self.fields['band_width']))
+        if not self.band_cache or self.band_cache[0] != key:
+            pts = [Point(p) for p in self.band_points]
+            picked = unary_union([q for q in as_polys(self.design.copper) if any(q.intersects(p) for p in pts)])
+            area = cam.band_zone(self.design.copper, self.design.board, self.band_points, key[2])
+            self.band_cache = (key, area, picked)
+        return self.band_cache[1:]
+
+    def show_band_count(self):
+        n = len(self.band_points)
+        self.band_lbl.setText('vybrané: %d' % n if n else 'žiadne')
 
     def param_changed(self, *_):
         self.sync_stock_fields()
@@ -908,7 +990,7 @@ class Main(QMainWindow):
                 return
             self.paths_[key] = files
         else:
-            what = {'copper': 'meď', 'outline': 'obrys', 'mask': 'nepájivá maska'}[key]
+            what = {'copper': 'meď', 'outline': 'obrys', 'mask': 'nepájivá maska', 'clear': 'plocha bez medi'}[key]
             fn, _ = QFileDialog.getOpenFileName(self, 'Gerber – %s' % what, start)
             if not fn:
                 return
@@ -933,6 +1015,7 @@ class Main(QMainWindow):
             'outline': d['outline'] or '',
             'drills': list(d['drills']),
             'mask': mask,
+            'clear': d['clear'] or '',
         }
         self.load_design()
 
@@ -945,10 +1028,11 @@ class Main(QMainWindow):
         p = self.paths_
         for key, lbl in self.file_lbl.items():
             names = [Path(x).name for x in ([p[key]] if isinstance(p[key], str) else p[key]) if x]
-            empty = {'drills': 'žiadne (doska bez otvorov)', 'mask': 'žiadna (bez masky)'}.get(key, 'nenájdené')
+            empty = {'drills': 'žiadne (doska bez otvorov)', 'mask': 'žiadna (bez masky)', 'clear': 'žiadna'}
+            empty = empty.get(key, 'nenájdené')
             lbl.setText(', '.join(names) if names else empty)
             lbl.setToolTip('\n'.join([p[key]] if isinstance(p[key], str) else p[key]))
-            lbl.setObjectName('FileName' if names or key in ('drills', 'mask') else 'FileMissing')
+            lbl.setObjectName('FileName' if names or key in ('drills', 'mask', 'clear') else 'FileMissing')
             lbl.style().unpolish(lbl)
             lbl.style().polish(lbl)
         self.design = None
@@ -959,7 +1043,9 @@ class Main(QMainWindow):
         else:
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
-                self.design = gerberio.load_design(p['copper'], p['outline'], p['drills'], p['mask'] or None)
+                self.design = gerberio.load_design(
+                    p['copper'], p['outline'], p['drills'], p['mask'] or None, p['clear'] or None
+                )
             except UserError as e:
                 error = ('bad', str(e))
             except Exception as e:
@@ -967,6 +1053,11 @@ class Main(QMainWindow):
                 error = ('bad', 'Súbory sa nedajú načítať (%s). Podrobnosti sú v logu.' % type(e).__name__)
             finally:
                 QApplication.restoreOverrideCursor()
+        stored = self.store.value('band/' + self.design.hashes['copper'], []) if self.design else []
+        stored = [stored] if isinstance(stored, str) else list(stored or [])
+        self.band_points = [tuple(map(float, q.split(','))) for q in stored if q and q.count(',') == 1]
+        self.band_cache = None
+        self.show_band_count()
         self.sync_stock_fields()
         has_mask = self.design is not None and self.design.mask is not None
         self.fields['with_mask'].setEnabled(has_mask)  # the setting is kept; it applies when a mask file is loaded
@@ -1021,7 +1112,8 @@ class Main(QMainWindow):
             return
         tools, prm, stock, anchor = self.settings()
         design, side = self.design, self.side()
-        self.start(lambda jb: job.make(design, tools, prm, stock, side, anchor, progress=jb.say))
+        band = self.band()
+        self.start(lambda jb: job.make(design, tools, prm, stock, side, anchor, progress=jb.say, band=band))
 
     def check_external(self):
         if self.busy() or not self.design:
@@ -1034,9 +1126,11 @@ class Main(QMainWindow):
             return
         fn = sorted(fn)  # ..._1_... before ..._2_...
         _, prm, _, _ = self.settings()
-        design = self.design
+        design, band = self.design, self.band()
         self.start(
-            lambda jb: job.check_file(design, fn, prm.thickness, prm.full_clear, prm.copper_thickness, progress=jb.say)
+            lambda jb: job.check_file(
+                design, fn, prm.thickness, prm.full_clear, prm.copper_thickness, progress=jb.say, band=band
+            )
         )
 
     def job_ended(self, tag):
@@ -1185,7 +1279,8 @@ class Main(QMainWindow):
         if self.result:
             return self.result.frame, self.result.stock
         tools, prm, stock, anchor = self.settings()
-        place = gcode.Placement(self.design.board.bounds, stock, self.side(), anchor, cam.reach(tools, prm))
+        reach = cam.reach(tools, prm, job.zone_on(self.design, prm, self.band()))
+        place = gcode.Placement(self.design.board.bounds, stock, self.side(), anchor, reach)
         return place, stock
 
     def redraw(self):
@@ -1211,6 +1306,19 @@ class Main(QMainWindow):
                 item = sc.addPath(poly_path(r.geom['uncut']), QPen(Qt.NoPen), QBrush(left))
                 item.setToolTip('Voľná meď, ktorá ostane na doske (čistenie voľnej medi je vypnuté).')
             sc.addPath(poly_path(d.copper), QPen(Qt.NoPen), QBrush(LAYER['copper']))
+            if self.band_points:
+                area, picked = self.band_geoms()
+                if area is not None:
+                    fill = QColor('#e2e8f0')
+                    fill.setAlpha(45)
+                    pen = QPen(QColor('#e2e8f0'), 0, Qt.DashLine)
+                    item = sc.addPath(poly_path(area), pen, QBrush(fill))
+                    item.setToolTip(
+                        'Pás bez medi okolo vybraných spojov: pri izolácii bez čistenia sa tu meď odstráni.'
+                    )
+                pen = QPen(QColor('#f472b6'), 2)  # not the red of the errors
+                pen.setCosmetic(True)
+                sc.addPath(poly_path(picked), pen, QBrush(Qt.NoBrush)).setToolTip('Vybraný spoj (230 V)')
         if r:
             by_tool = {}
             for tool, pts, _zz in r.geom['paths']:
@@ -1263,6 +1371,8 @@ class Main(QMainWindow):
                     shown.append(r.geom['uncut'])
                 if not r.expect.full_clear and res['thin_strips_mm2'] >= 0.5:
                     shown.append(r.geom['thin'])
+                if r.expect.zone and res.get('zone_uncut_mm2', 0) >= 0.5:
+                    shown.append(r.geom['zone'])
                 if r.res.get('mask_open_pct', 100) < 95:
                     shown.append(r.geom['mask_left'])
                 if r.res.get('mask_extra_mm2', 0) >= 0.05:
@@ -1327,7 +1437,8 @@ class Main(QMainWindow):
         names[2] = 'rytec %s° s hrotom %s mm' % (num(2 * tools['vbit'].half_angle, 0), num(tools['vbit'].diameter, 2))
         names[5] = 'nástroj na masku s hrotom %s mm' % num(tools['mask'].diameter, 2)
         r = self.result
-        order = [t for _, t in r.prog.events] if r and r.text else ([4, 2, 3] if prm.full_clear else [2, 3])
+        clears = prm.full_clear or (self.design is not None and job.zone_on(self.design, prm, self.band()))
+        order = [t for _, t in r.prog.events] if r and r.text else ([4, 2, 3] if clears else [2, 3])
         steps = [
             'Polotovar %s × %s × %s mm prilep meďou hore na obetnú podložku. Rez ide %s mm pod dosku.'
             % (num(stock[0], 1), num(stock[1], 1), num(prm.thickness, 2), num(prm.through_extra, 1)),
@@ -1587,6 +1698,10 @@ def main(argv=None):
     w = Main()
     bridge.error.connect(w.on_uncaught)
     app.aboutToQuit.connect(w.stop_threads)
+    signal.signal(signal.SIGINT, lambda *_: w.close())  # Ctrl+C in the terminal closes the window (settings saved)
+    tick = QTimer(app)  # Qt's loop runs in C++: wake Python now and then so it sees the signal
+    tick.timeout.connect(lambda: None)
+    tick.start(250)
     w.show()
     if len(argv) > 1 and not argv[1].startswith('--') and Path(argv[1]).is_dir():  # z1pcb <folder>: preload files
         w.apply_detect([str(p) for p in Path(argv[1]).iterdir()])

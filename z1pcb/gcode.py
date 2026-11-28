@@ -43,7 +43,7 @@ class Placement:
         return ((p[0] - self.tx) / self.mx, p[1] - self.ty)
 
 
-def header(ops, place, prm, inputs, part=None):
+def header(ops, place, prm, inputs, part=None, band=None):
     tools = {op.tool.number: op.tool for op in ops}
     out = [
         ';@MKR|BEGIN',
@@ -70,13 +70,16 @@ def header(ops, place, prm, inputs, part=None):
         out.append(';Z1PCB|PART|n=%d|of=%d' % part)
     for role, digest in sorted((inputs or {}).items()):
         out.append(';Z1PCB|INPUT|role=%s|sha256=%s' % (role, digest))
+    for x, y in band[0] if band else ():  # copper-free band: picked copper islands and its width
+        out.append(';Z1PCB|BAND|width=%g|x=%.3f|y=%.3f' % (band[1], x, y))
     return out
 
 
-def render(ops, place, prm, inputs=None, part=None):
+def render(ops, place, prm, inputs=None, part=None, band=None):
     """G-code text ('\\n' line ends). `inputs`: role -> sha256 of the design files, recorded in the header;
-    `part`: (n, of) when the job is split into programs (solder mask)."""
-    L = header(ops, place, prm, inputs, part)
+    `part`: (n, of) when the job is split into programs (solder mask); `band`: (points, width) of a copper-free
+    band, recorded in the header."""
+    L = header(ops, place, prm, inputs, part, band)
     emit = L.append
     emit('G90 G21')
     st = {'z': prm.clearance_z, 'xy': None}  # 'xy': current position in the design frame (None: unknown)

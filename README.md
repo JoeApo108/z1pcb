@@ -12,7 +12,10 @@ The user interface is in Slovak.
 ![Simulation of the G-code on the Z1](docs/simulation.png)
 
 - **Input:** a folder of Gerber + Excellon files from any PCB program; layers are recognised by their X2
-  attributes or names. Open or foreign outlines are reported with the place of the gap.
+  attributes or names. Open or foreign outlines are reported with the place of the gap. Optionally a Gerber named
+  `…clear…` (e.g. a KiCad user layer) marks an area to strip of copper even when the rest of the free copper stays:
+  the clearance band around mains voltage. Without such a layer, click the mains nets in the preview: the band
+  (default 7 mm, 0.25 mm from other copper) is computed from them.
 - **Tools:** with Makera Studio installed, its tool library is read and picking a tool fills in its size and
   Makera's cutting data. Copper foil 18 / 35 / 70 µm sets the depth of cut.
 - **Check:** copper damage, shorts, free copper left, holes, cutouts and outline, and whether the G-code was
@@ -50,6 +53,8 @@ Not yet verified on the machine: the height map (autoleveling) with G-code from 
     python -m z1pcb                      # window
     python -m z1pcb tests/data/ir_lista  # window with a folder loaded
     python -m z1pcb.cli make --copper B_Cu.gbl --outline Edge_Cuts.gm1 --drill board.drl -o board.cnc
+    python -m z1pcb.cli make … --isolation-only --clear clear.gbr -o board.cnc   # isolate, but strip the band
+    python -m z1pcb.cli make … --isolation-only --band 66.4,-33.6 41.4,-32.9 -o board.cnc   # band around these nets
     python -m z1pcb.cli check --copper … --outline … --drill … --gcode studio.nc
 
 `--no-deps` is deliberate: `gerbonara` declares `click`, `rtree` and `quart`, which the app never imports.

@@ -12,6 +12,7 @@ from .gerberio import hole_geom
 from .tool import Tool
 
 COPPER_DEPTH = {18: 0.05, 35: 0.07, 70: 0.10}  # copper foil (um) -> depth into it: foil + ~0.03 mm
+ZONE_GROW = 0.3  # mm a copper-free area is widened by, to meet the isolation groove
 CQ = 16  # buffer quadrant segments for offsets (8 is slower: more vertices to merge with 16-segment pads)
 
 
@@ -70,10 +71,11 @@ class Operation:
     part: int = 1  # with a solder mask: 1 = copper, 2 = after the mask (opening, holes, outline)
 
 
-def reach(tools, prm):
-    """How far outside the board outline a cutter edge gets: the stock must be larger by this on every side."""
+def reach(tools, prm, zone=False):
+    """How far outside the board outline a cutter edge gets: the stock must be larger by this on every side.
+    `zone`: isolation only, but a copper-free area is cleared with the flat cutter too."""
     r = 2 * tools['corn'].radius_at(0)
-    if prm.full_clear:
+    if prm.full_clear or zone:
         r = max(r, 2 * tools['clear'].radius_at(prm.copper_depth))
     return r
 
@@ -178,8 +180,32 @@ def point_at(path, s):
     return path[-1]
 
 
-def generate(copper, board, holes, tools=None, prm=None, progress=None, mask=None):
-    """Operations in cutting order and a report (counts, tab positions, things the user should know)."""
+def band_zone(copper, board, points, width, margin=0.25):
+    """Copper-free band around the copper islands under `points` (e.g. the mains nets): all free area within
+    `width` of them, `margin` away from any copper. None when no point lies on copper."""
+    picked = [q for q in as_polys(copper) if any(q.intersects(Point(p)) for p in points)]
+    if not picked:
+        return None
+    band = unary_union(picked).buffer(width, quad_segs=CQ).intersection(board)
+    band = band.difference(copper.buffer(margin, quad_segs=CQ))
+    return None if band.is_empty else band
+
+
+def rest_passes(rest, rv, allowed, prm):
+    """V-bit passes over what the clearing cutter and the isolation left of an area that must be bare."""
+    loops = pocket(rest.buffer(rv, quad_segs=CQ).intersection(allowed), prm.vbit_step)
+    for _ in range(4):  # clean what offsets missed (thin bands between passes)
+        miss = rest.difference(sweep(loops, rv)).buffer(-0.005, quad_segs=CQ).buffer(0.005, quad_segs=CQ)
+        miss = unary_union([q for q in as_polys(miss) if q.area > 1e-4])
+        if miss.is_empty:
+            break
+        loops += rings(miss.buffer(0.4 * rv, quad_segs=CQ).intersection(allowed))
+    return loops
+
+
+def generate(copper, board, holes, tools=None, prm=None, progress=None, mask=None, zone=None):
+    """Operations in cutting order and a report (counts, tab positions, things the user should know).
+    `zone`: with isolation only, this area is still stripped of copper (e.g. a mains clearance band)."""
     tools = tools or default_tools()
     prm = prm or Params()
     say = progress or (lambda stage, pct: None)
@@ -192,8 +218,16 @@ def generate(copper, board, holes, tools=None, prm=None, progress=None, mask=Non
     say('clear', 5)
     noncu = board.difference(copper)
     t4_loops = []
+    zone_on = zone is not None and not zone.is_empty and not prm.full_clear
     if prm.full_clear:
         centre = board.buffer(r4, quad_segs=CQ).difference(copper.buffer(r4 + prm.clear_margin, quad_segs=CQ))
+        t4_loops = pocket(centre, prm.clear_step * r4)
+    elif zone_on:
+        # such a layer keeps a margin from copper (KiCad 'clear': 0.25 mm): widen it so no sliver of free copper
+        # stays between the cleared area and the isolation groove
+        zone = zone.buffer(ZONE_GROW, quad_segs=CQ).intersection(noncu)
+        centre = zone.buffer(r4, quad_segs=CQ).intersection(board.buffer(r4, quad_segs=CQ))
+        centre = centre.difference(copper.buffer(r4 + prm.clear_margin, quad_segs=CQ))
         t4_loops = pocket(centre, prm.clear_step * r4)
     say('isolate', 35)
     voff = rv + prm.vbit_margin
@@ -203,13 +237,7 @@ def generate(copper, board, holes, tools=None, prm=None, progress=None, mask=Non
     allowed = board.buffer(rv, quad_segs=CQ).difference(copper.buffer(voff, quad_segs=CQ))  # V-bit centre may go here
     if prm.full_clear:  # everything left goes
         rest = left.buffer(-0.01, quad_segs=CQ).buffer(0.01, quad_segs=CQ)  # drop slivers < 0.02 mm
-        v_rest = pocket(rest.buffer(rv, quad_segs=CQ).intersection(allowed), prm.vbit_step)
-        for _ in range(4):  # clean what offsets missed (thin bands between passes)
-            miss = rest.difference(sweep(v_rest, rv)).buffer(-0.005, quad_segs=CQ).buffer(0.005, quad_segs=CQ)
-            miss = unary_union([q for q in as_polys(miss) if q.area > 1e-4])
-            if miss.is_empty:
-                break
-            v_rest += rings(miss.buffer(0.4 * rv, quad_segs=CQ).intersection(allowed))
+        v_rest = rest_passes(rest, rv, allowed, prm)
         rest_area = rest.area
     else:  # isolation only: mill away free-standing strips too narrow to survive
         # the band between copper and its groove belongs to the copper, so it is left out
@@ -217,6 +245,11 @@ def generate(copper, board, holes, tools=None, prm=None, progress=None, mask=Non
         drilled = hole_geom(holes, t_corn.diameter)
         free = left.difference(copper.buffer(voff, quad_segs=CQ)).difference(drilled)
         v_rest, rest_area = [], 0.0
+        if zone_on:  # the cleared area must end up bare: the V-bit takes what the flat cutter could not reach
+            rest = zone.intersection(left).buffer(-0.01, quad_segs=CQ).buffer(0.01, quad_segs=CQ)
+            if not rest.is_empty:
+                v_rest = rest_passes(rest, rv, allowed, prm)
+                rest_area = rest.area
         for _ in range(6):  # a pass can leave new slivers where a strip widens: repeat until none are left
             # wider and shorter than what the check reports, so nothing sits right on its limit
             thin = strips(free.difference(sweep(v_rest, rv)), prm.min_strip, min_len=1.5 * MIN_STRIP)
@@ -229,7 +262,8 @@ def generate(copper, board, holes, tools=None, prm=None, progress=None, mask=Non
     ops, links = [], {}  # tool number -> joining segments
     if t4_loops:
         blocks = [Block('path', lp, z=zc) for lp in order_paths(t4_loops)]
-        links[t_clear.number] = link(blocks, copper.buffer(prm.clear_margin - 0.01, quad_segs=CQ), r4, prm.link_max)
+        if prm.full_clear:  # with a zone only, a cut across the free copper around it could leave a thin strip
+            links[t_clear.number] = link(blocks, copper.buffer(prm.clear_margin - 0.01, quad_segs=CQ), r4, prm.link_max)
         ops.append(Operation('Copper clearing', t_clear, blocks))
     if iso or v_rest:
         blocks = [Block('path', lp, z=zc) for lp in order_paths(iso + v_rest)]
