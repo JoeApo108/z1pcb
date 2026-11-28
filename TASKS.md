@@ -138,5 +138,5 @@ Stav: 60 testov na Macu aj na Windows 11 (VM), build 0.3.0 z wheelov zamknutých
 - [x] Overené: plné čistenie, len izolácia a maska bez plochy bez medi bajtovo zhodné s 0.3.4; IR doska: 34:02, meď v páse 0,001 mm², skraty 0, pásiky 0; testy 94/94, ruff
 - [x] Pás bez medi bez špeciálnej vrstvy: v náhľade sa klikom vyberú spoje 230 V, šírka pásu (predvolene 7 mm), 0,25 mm od ostatnej medi (`cam.band_zone`, `job.zone_geom`); výber sa pamätá podľa súboru medi; v hlavičke G-kódu `;Z1PCB|BAND`; CLI `--band X,Y …`, `--band-width`
 - [x] Overené: 6 spojov MAINS IR dosky dá rovnaký pás ako vrstva clear z KiCadu (922,4 / 922,5 mm², rozdiel 0,34 mm²); G-kód bez pásu bajtovo zhodný s 0.3.4; testy 97/97, ruff
-- [ ] Vydanie 0.3.5 (čaká na súhlas; podpis Touch ID)
+- [x] Vydané 0.3.5 (2026-11-28): testy 99/99 na Macu aj na Windows (Actions), inštalácia a samotest OK, podpísané; github.com/JoeApo108/z1pcb-releases/releases/tag/v0.3.5
 - [ ] Kontrola cudzieho G-kódu nevie, že otvory menšie než fréza sú zámerne väčšie: hlási „Prerezanie mimo otvorov“ (napr. 62× 0,8 → 1,0 = 9,2 mm²)
